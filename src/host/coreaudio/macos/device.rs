@@ -194,6 +194,7 @@ impl DeviceTrait for Device {
 pub struct Device {
     pub(crate) audio_device_id: AudioDeviceID,
     pub(crate) is_default_output: bool,
+    pub(crate) loopback: bool,
 }
 
 impl Device {
@@ -203,7 +204,15 @@ impl Device {
         Self {
             audio_device_id,
             is_default_output: false,
+            loopback: false,
         }
+    }
+
+    /// Whether an input stream on this device records what it plays (loopback, macOS 14.6+)
+    /// rather than its inputs. A device without inputs always records loopback; one with both,
+    /// as most USB audio interfaces are, records its inputs unless this is set.
+    pub fn set_loopback(&mut self, loopback: bool) {
+        self.loopback = loopback;
     }
 
     /// Checks if this device is an aggregate device.
@@ -553,25 +562,29 @@ impl Device {
 
         // Input is not automatically rerouted, so its buffer depth is constant and its timestamp monotonic.
 
+        let loopback = self.loopback || !self.supports_input();
+
         // Set the physical stream format (bit depth + sample rate) on the hardware device.
         // This avoids unnecessary format conversions, which is especially important on aggregate
         // devices. Falls back to sample-rate-only if no matching physical format is available, or
-        // if the closest match found doesn't actually run at the requested rate.
-        if !set_physical_format(
-            self.audio_device_id,
-            kAudioObjectPropertyScopeInput,
-            config.sample_rate,
-            config.channels,
-            sample_format,
-            deadline,
-        )
-        .is_ok_and(|asbd| (asbd.mSampleRate - config.sample_rate as f64).abs() < 1.0)
+        // if the closest match found doesn't actually run at the requested rate. Loopback leaves
+        // the device's inputs as they are.
+        if loopback
+            || !set_physical_format(
+                self.audio_device_id,
+                kAudioObjectPropertyScopeInput,
+                config.sample_rate,
+                config.channels,
+                sample_format,
+                deadline,
+            )
+            .is_ok_and(|asbd| (asbd.mSampleRate - config.sample_rate as f64).abs() < 1.0)
         {
             set_sample_rate(self.audio_device_id, config.sample_rate, deadline)?;
         }
 
         let mut loopback_aggregate: Option<LoopbackDevice> = None;
-        let mut audio_unit = if self.supports_input() {
+        let mut audio_unit = if !loopback {
             audio_unit_from_device(self, AudioUnitMode::Input)?
         } else {
             loopback_aggregate.replace(LoopbackDevice::from_device(self)?);
