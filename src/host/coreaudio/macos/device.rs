@@ -361,6 +361,7 @@ impl DeviceTrait for Device {
 pub struct Device {
     pub(crate) audio_device_id: AudioDeviceID,
     pub(crate) is_default_output: bool,
+    pub(crate) loopback: bool,
 }
 
 impl Device {
@@ -370,7 +371,17 @@ impl Device {
         Self {
             audio_device_id,
             is_default_output: false,
+            loopback: false,
         }
+    }
+
+    /// Whether an input stream on this device records what the device plays (loopback, through
+    /// a process tap; macOS 14.6+) rather than its inputs.
+    ///
+    /// A device without inputs always records loopback. A device with both inputs and outputs,
+    /// as most USB audio interfaces are, records its inputs unless this is set.
+    pub fn set_loopback(&mut self, loopback: bool) {
+        self.loopback = loopback;
     }
 
     /// Checks if this device is an aggregate device.
@@ -725,7 +736,7 @@ impl Device {
         }
 
         let mut loopback_aggregate: Option<LoopbackDevice> = None;
-        let mut audio_unit = if self.supports_input() {
+        let mut audio_unit = if !self.loopback && self.supports_input() {
             audio_unit_from_device(self, AudioUnitMode::Input)?
         } else {
             loopback_aggregate.replace(LoopbackDevice::from_device(self)?);
